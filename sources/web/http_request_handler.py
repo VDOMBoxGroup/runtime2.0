@@ -342,8 +342,19 @@ class VDOM_http_request_handler(http.server.SimpleHTTPRequestHandler):
         env = self.__request.environment().environment().copy()
         # env = {}
         # Bounded by Content-Length: see VDOM_bounded_input.
-        env["wsgi.input"] = self._body = VDOM_bounded_input(
-            self.rfile, self.headers.get("content-length") or 0)
+        #
+        # The body of a PUT, DELETE, PATCH or OPTIONS is read whole when the
+        # request is created (request.py), for the pages that answer these
+        # methods off WebDAV. When that request turns out to be WebDAV's, the
+        # socket has nothing left to give: reading Content-Length bytes from
+        # it waited for a body that had already gone, and every PUT to a share
+        # hung until the client gave up. WebDAV reads what was read.
+        already = getattr(self.__request, "body", None) if getattr(self, "_body_read", False) else None
+        if isinstance(already, (bytes, bytearray)):
+            env["wsgi.input"] = self._body = VDOM_bounded_input(io.BytesIO(already), len(already))
+        else:
+            env["wsgi.input"] = self._body = VDOM_bounded_input(
+                self.rfile, self.headers.get("content-length") or 0)
         env["wsgi.errors"] = sys.stderr
         env["wsgi.version"] = (1, 0)
         env["wsgi.run_once"] = False
