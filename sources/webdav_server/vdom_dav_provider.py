@@ -47,6 +47,15 @@ def get_properties(app_id, obj_id, path):
         return (props, 1)
 
 
+def path_changed(app_id, obj_id, path):
+    """What a write made untrue: the path itself, with all under it, is
+    forgotten, and its folder is read again the next time it is listed."""
+    path = posixpath.normpath(path)
+    get_properties.forget(app_id, obj_id, path)
+    if path != "/":
+        get_properties.invalidate(app_id, obj_id, posixpath.normpath(util.get_uri_parent(path) or "/"))
+
+
 class VDOM_resource(_DAVResource):
 
     def __init__(self, path, is_collection, environ, app_id, obj_id, props=None):
@@ -169,6 +178,7 @@ class VDOM_resource(_DAVResource):
         xml_data = """{"path": "%s", "name": "%s"}""" % (self.path, name)
         ret = managers.dispatcher.dispatch_action(
             self._app_id, self._obj_id, func_name, "", xml_data)
+        path_changed(self._app_id, self._obj_id, util.join_uri(self.path, name))
         if ret:
             res = self.provider.get_resource_inst(
                 util.join_uri(self.path, name), self.environ)
@@ -242,6 +252,8 @@ class VDOM_resource(_DAVResource):
         data['overwrite'] = self._properties is not None
         managers.dispatcher.dispatch_action(
             self._app_id, self._obj_id, func_name, "", data)
+        # The file has another size and another date now, or exists at last.
+        path_changed(self._app_id, self._obj_id, self.path)
         if os.path.exists(self._tmpfile.name):
             os.unlink(self._tmpfile.name)
         # get_properties.invalidate(self._app_id, self._obj_id, os.path.normpath(util.get_uri_parent(self.path)))
@@ -262,6 +274,7 @@ class VDOM_resource(_DAVResource):
             self._app_id, self._obj_id, func_name, "", xml_data)
         if ret:
             self._forget_locks_and_properties()
+            path_changed(self._app_id, self._obj_id, self.path)
             return True
         else:
             if self.path == "/":
@@ -305,7 +318,7 @@ class VDOM_resource(_DAVResource):
         ret = managers.dispatcher.dispatch_action(
             self._app_id, self._obj_id, func_name, "", xml_data)
         if ret:
-            # get_properties.invalidate(self._app_id, self._obj_id, os.path.normpath(util.get_uri_parent(destPath)))
+            path_changed(self._app_id, self._obj_id, dest_path)
             return True
 
         raise DAVError(HTTP_FORBIDDEN)
@@ -319,6 +332,8 @@ class VDOM_resource(_DAVResource):
         if ret:
             # The source no longer exists, and neither does what locked it.
             self._forget_locks_and_properties()
+            path_changed(self._app_id, self._obj_id, self.path)
+            path_changed(self._app_id, self._obj_id, dest_path)
             return True
 
         raise DAVError(HTTP_FORBIDDEN)

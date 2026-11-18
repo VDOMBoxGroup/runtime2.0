@@ -67,6 +67,27 @@ def lru_cache(maxsize=100):
                             util.to_unicode_safe(path), util.to_unicode_safe(key[2])):
                         cache.pop(key, None)
 
+        def forget(app_id, obj_id, path):
+            """Drop what is known of a path and of everything under it.
+
+            invalidate() keeps the entry of the path itself, marked as having
+            stale children: right for a folder something was added to, wrong
+            for a path that was deleted, moved away or rewritten - it went on
+            answering "it exists, of that size" for as long as the server ran.
+            Measured: after DELETE of a folder, MKCOL of the same name answered
+            405 "exists", and a PUT into it 204 while nothing was written.
+            """
+            cache.last_access = datetime.now()
+            path = posixpath.normpath(path)
+            with lock:
+                for key in list(cache):
+                    if (key[0], key[1]) != (app_id, obj_id):
+                        continue
+                    known = posixpath.normpath(key[2])
+                    if known == path or util.is_child_uri(
+                            util.to_unicode_safe(path), util.to_unicode_safe(known)):
+                        cache.pop(key, None)
+
         def get_children_names(app_id, obj_id, path):
             cache.last_access = datetime.now()
             cnames = []
@@ -133,6 +154,7 @@ def lru_cache(maxsize=100):
         def last_access():
             return cache.last_access
         wrapper.invalidate = invalidate
+        wrapper.forget = forget
         wrapper.get_children_names = get_children_names
         wrapper.get_children = get_children
         wrapper.change_property_value = change_property_value
