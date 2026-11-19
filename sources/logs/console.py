@@ -5,6 +5,7 @@ import settings
 
 from threading import Lock
 from . import levels
+from . import colors
 from .formatters import PrefixingLogFormatter
 
 
@@ -20,6 +21,9 @@ class Console:
     def __init__(self):
         self._lock = Lock()
         self._formatter = PrefixingLogFormatter(NAME)
+        # a stream that is not a terminal (a file, a pipe) keeps the plain text
+        self._colors = {stream: getattr(settings, "CONSOLE_LOG_COLORS", True) and colors.supported(stream)
+                        for stream in (self.stdout, self.stderr)}
 
     def write(self, message=None, warning=None, error=None, debug=None, module=None, level=None, format=True): 
         if level is None:
@@ -46,8 +50,12 @@ class Console:
             if format:
                 message = self._formatter.format(module, level, message)
 
+            stream = self.stderr if level is levels.ERROR else self.stdout
+            if self._colors[stream]:
+                message = colors.paint(message, level)
+
             with self._lock:
-                (self.stderr if level is levels.ERROR else self.stdout).write(message)
+                stream.write(message)
 
     def flush(self):
         self.stdout.flush()

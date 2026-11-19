@@ -125,6 +125,7 @@ START_LOG_SERVER = True  # start log server in case of native logger
 
 LOG_LEVEL = 0  # 0 (DEBUG), 1 (MESSAGE), 2 (WARNING), 3 (ERROR), can change at runtime
 CONSOLE_LOG_LEVEL = 0  # separate log level for console output
+CONSOLE_LOG_COLORS = True  # paint the console log when it is a terminal (NO_COLOR in the environment turns it off)
 
 DETAILED_LOGGING = False  # log elementary operations, can change at runtime
 
