@@ -41,6 +41,9 @@ class ordereddictionary(subtype):
 
     as_simple = property(lambda self: self)
 
+    # its members (Count, Has...) are reached through it, as a Dictionary's
+    as_complex = property(lambda self: self)
+
     as_dictionary = property(lambda self: self)
 
     def is_dictionary(self, func=None):
