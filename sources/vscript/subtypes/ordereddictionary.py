@@ -48,6 +48,23 @@ class ordereddictionary(subtype):
 
     items = property(lambda self: self._items)
 
+    # the members of a Dictionary, in the order of the keys: `d.count`/`d.has(k)`/`d.keys`/`d.values`
+    def v_count(self):
+        from .integer import integer
+        return integer(len(self._items))
+
+    def v_has(self, key):
+        from .boolean import boolean, true, false
+        return boolean(true) if key.subtype in self._items else boolean(false)
+
+    def v_keys(self):
+        from .array import array
+        return array(list(self._items.keys()))
+
+    def v_values(self):
+        from .array import array
+        return array(list(self._items.values()))
+
     def v_tojson(self, pretty=None):
         from ..extensions.jsons import v_tojson as _tojson
         return _tojson(self, pretty)
