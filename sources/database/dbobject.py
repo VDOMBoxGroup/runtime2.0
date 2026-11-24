@@ -1,6 +1,7 @@
 import codecs
 import re
 import sqlite3
+from contextlib import contextmanager
 from xml.dom import Node
 from xml.dom.minidom import parseString  # parse,
 from io import StringIO
@@ -48,8 +49,38 @@ class VDOM_database_object(object):
         return conn
 
     def get_connection(self, simple_rows=False):
-        """Getting connection to database"""
+        """A new connection: the caller closes it."""
         return self.open(simple_rows)
+
+    def ensure_ready(self):
+        """Whether the file opens; the connection of the check is closed."""
+        if self.is_ready:
+            return True
+        conn = self.open()
+        if conn is None:
+            return False
+        conn.close()
+        return True
+
+    @contextmanager
+    def connected(self, simple_rows=False):
+        """A connection for one piece of work: committed when it succeeds,
+        rolled back when it fails, closed in both cases. Left unclosed, a
+        sqlite3 connection waits for a full garbage collection (it sits in a
+        cycle with its statement cache), and SQLite keeps its file open while
+        another connection of the process holds a lock on it: the server ends
+        up with hundreds of descriptors on the same database."""
+        conn = self.open(simple_rows)
+        if conn is None:
+            raise VDOMDatabaseAccessError("database not ready")
+        try:
+            yield conn
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def get_table(self, table_id, table_name, table_diffinition=""):
         """Create or read object representation for database table"""
@@ -73,17 +104,14 @@ class VDOM_database_object(object):
         return table
 
     def get_tables_list(self):
-        tables = []
-        cur = self.get_connection().cursor()
-        cur.execute(
-            "SELECT name FROM sqlite_master WHERE type=\'table\' ORDER BY name")
-        for row in cur:
-            tables.append(row["name"])
-        return tables
+        with self.connected() as conn:
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type=\'table\' ORDER BY name").fetchall()
+        return [row["name"] for row in rows]
 
     def backup_data(self, tgt_connection):
-        with tgt_connection:
-            self.get_connection().backup(tgt_connection)
+        with self.connected() as conn, tgt_connection:
+            conn.backup(tgt_connection)
         #try:
         #    import sqlitebck  # type: ignore
         #    sqlitebck.copy(self.get_connection(), tgt_connection)
@@ -104,8 +132,18 @@ class VDOM_database_table(object):
         self.__is_prepared = False
         self.structure = None
         self.__cur = None
+        self.__conn = None
         self.headers = []
         self.headersindex = {}
+
+    def __release(self):
+        """Close the connection of the last iteration of rows()."""
+        self.__cur = None
+        if self.__conn is not None:
+            try:
+                self.__conn.close()
+            finally:
+                self.__conn = None
 
     def create(self, fields_list):
         """Create new table in DB"""
@@ -121,16 +159,16 @@ class VDOM_database_table(object):
             # fields_list += ")"
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        cur = database.get_connection().cursor()
-        cur.execute("CREATE TABLE IF NOT EXISTS \'%s\'%s" %
-                    (self.name, fields_list))
+        with database.connected() as conn:
+            conn.execute("CREATE TABLE IF NOT EXISTS \'%s\'%s" %
+                         (self.name, fields_list))
         self.restore_structure(True)
 
     def remove(self):
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        cur = database.get_connection().cursor()
-        cur.execute("DROP TABLE IF EXISTS \'%s\'" % (self.name,))
+        with database.connected() as conn:
+            conn.execute("DROP TABLE IF EXISTS \'%s\'" % (self.name,))
         database.tables_list = database.get_tables_list()
         del database.tables_index[self.id]
 
@@ -156,9 +194,9 @@ class VDOM_database_table(object):
         i = 0
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        cur = database.get_connection().cursor()
-        cur.execute("select * from `%s`" % self.name)
-        for fieldDesc in cur.description:
+        with database.connected() as conn:
+            description = conn.execute("select * from `%s` LIMIT 0" % self.name).description
+        for fieldDesc in description:
             # if len(fieldDesc[0])>20:
             # text = fieldDesc[0].ljust(20)
             # else:
@@ -179,10 +217,10 @@ class VDOM_database_table(object):
         columns = {}
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        cur = database.get_connection().cursor()
-        cur.execute(
-            "SELECT sql FROM sqlite_master WHERE type=\'table\' and upper(name)=?", (self.name.upper(),))
-        for row in cur:
+        with database.connected() as conn:
+            rows = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type=\'table\' and upper(name)=?", (self.name.upper(),)).fetchall()
+        for row in rows:
             table_def = re.search(
                 r"""create table [\`'\"]?(?P<tbl_name>\w*)[\`'\"]?\s*\((?P<declaration>.+)\)""", row[0], re.DOTALL | re.IGNORECASE)
             if (not table_def) or (table_def.group("tbl_name").lower() != self.name.lower()):
@@ -238,9 +276,9 @@ class VDOM_database_table(object):
         if column not in self.headersindex:
             database = managers.database_manager.get_database(
                 self.owner_id, self.database_id)
-            cur = database.get_connection().cursor()
-            cur.execute("ALTER TABLE \'%s\' ADD COLUMN %s" %
-                        (self.name, column.to_declaration()))
+            with database.connected() as conn:
+                conn.execute("ALTER TABLE \'%s\' ADD COLUMN %s" %
+                             (self.name, column.to_declaration()))
 
     def addcolumn_from_xml(self, xmldata):
         """Insert row in table from xml"""
@@ -326,7 +364,10 @@ ALTER TABLE `%(newtablename)s` RENAME TO `%(oldtablename)s`;
 END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new", "oldtablename": self.name, "newcols": newcols_decl[2:]}
         query = VDOM_sql_query(
             self.owner_id, self.database_id, sql, None, True)
-        query.commit()
+        try:
+            query.commit()
+        finally:
+            query.close()
         columns.pop(column.name)
         managers.request_manager.get_request().session().value("columns", columns)
         return True
@@ -409,7 +450,10 @@ ALTER TABLE `%(newtablename)s` RENAME TO `%(oldtablename)s`;
 END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new", "oldtablename": self.name, "newcols": newcols_decl[2:]}
             query = VDOM_sql_query(
                 self.owner_id, self.database_id, sql, None, True)
-            query.commit()
+            try:
+                query.commit()
+            finally:
+                query.close()
             columns.pop(old_column.name)
             columns[column_obj.name] = column_obj
             managers.request_manager.get_request().session().value("columns", columns)
@@ -425,7 +469,10 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
                 if cid:
                     query = VDOM_sql_query(
                         self.owner_id, self.database_id, "DELETE FROM \'%s\' WHERE id = \'%s\'" % (self.name, cid))
-                    query.commit()
+                    try:
+                        query.commit()
+                    finally:
+                        query.close()
 
     def update_row_from_xml(self, xmldata):
         """Updating rows from the xml"""
@@ -460,7 +507,10 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
                 if assignment and params:
                     query = VDOM_sql_query(self.owner_id, self.database_id, "UPDATE `%s` SET %s WHERE id = ?" % (
                         self.name, assignment), params)
-                    query.commit()
+                    try:
+                        query.commit()
+                    finally:
+                        query.close()
 
     def get_data_xml(self, limit=None, offset=None, filter_query=None, order_by=(None, None)):
         range = ""
@@ -476,9 +526,10 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
             oreder_sql = " order by %s %s" % order_by
         query = VDOM_sql_query(self.owner_id, self.database_id,
                                "select * from `%s` %s%s%s" % (self.name, filter_sql, oreder_sql, range))
-        data = query.fetchall_xml()
-        del (query)
-        return data
+        try:
+            return query.fetchall_xml()
+        finally:
+            query.close()
 
     def update_data(self, xmldata):
         if xmldata:
@@ -497,7 +548,7 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
     def addrow(self, newrow):
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        with database.get_connection() as con:
+        with database.connected() as con:
             sql = "INSERT INTO \'%s\'  VALUES(%s)" % (self.name, newrow)
             con.execute(sql)
 
@@ -510,7 +561,7 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
             arg += ", ?"
         arg += ")"
         sql = "INSERT INTO \'%s\'  VALUES %s" % (self.name, arg)
-        with database.get_connection() as con:
+        with database.connected() as con:
             con.execute(sql, tuple(list))
 
 
@@ -539,17 +590,16 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
         """Renameing table"""
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        cur = database.get_connection().cursor()
-        cur.execute("ALTER TABLE \'%s\' RENAME TO \'%s\'" %
-                    (old_name, self.name))
+        with database.connected() as conn:
+            conn.execute("ALTER TABLE \'%s\' RENAME TO \'%s\'" %
+                         (old_name, self.name))
 
     def get_count(self):
         """Getting count of rows"""
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        cur = database.get_connection().cursor()
-        cur.execute("SELECT COUNT(*) FROM `%s`" % (self.name,))
-        return cur.fetchone()[0]
+        with database.connected() as conn:
+            return conn.execute("SELECT COUNT(*) FROM `%s`" % (self.name,)).fetchone()[0]
 
     def reset(self):
         """prepare for usage"""
@@ -561,13 +611,16 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
 
         self.__reset_sem.lock()
         try:
-            self.__cur = database.get_connection().cursor()
+            self.__release()
+            self.__conn = database.get_connection()
+            self.__cur = self.__conn.cursor()
             self.__cur.execute("select * from `%s`" % self.name)
             if not self.structure:
                 self.restore_structure()
 
         except Exception as e:
             debug("Database reset failed")
+            self.__release()
             self.__reset_sem.unlock()
             self.__is_prepared = False
             debug(str(e))
@@ -580,7 +633,7 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
     def rows(self):
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        if not database or (not database.is_ready and not database.open()):
+        if not database or not database.ensure_ready():
             return
         del (database)
 
@@ -588,10 +641,12 @@ END TRANSACTION;""" % {"newtable": newtable, "newtablename": self.name + "_new",
             if not self.reset():
                 return
 
-        for row in self.__cur:
-            yield row
-
-        self.__is_prepared = False
+        try:
+            for row in self.__cur:
+                yield row
+        finally:
+            self.__is_prepared = False
+            self.__release()
 
 
 class VDOM_sql_query(object):
@@ -611,20 +666,24 @@ class VDOM_sql_query(object):
             raise VDOMDatabaseAccessError("database not exist")
         database = managers.database_manager.get_database(
             self.owner_id, self.database_id)
-        if not database or (not database.is_ready and not database.open()):
+        if not database or not database.ensure_ready():
             raise VDOMDatabaseAccessError("database not ready")
         self.__conn = database.get_connection(simple_rows)
-        self.__cur = self.__conn.cursor()
-        if executescript:
-            self.__cur.executescript(query)
-        else:
-            if params:
-                if executemany:
-                    self.__cur.executemany(query, params)
-                else:
-                    self.__cur.execute(query, params)
+        try:
+            self.__cur = self.__conn.cursor()
+            if executescript:
+                self.__cur.executescript(query)
             else:
-                self.__cur.execute(query)
+                if params:
+                    if executemany:
+                        self.__cur.executemany(query, params)
+                    else:
+                        self.__cur.execute(query, params)
+                else:
+                    self.__cur.execute(query)
+        except BaseException:
+            self.close()
+            raise
         i = 0
         if self.__cur.description:
             for fieldDesc in self.__cur.description:
@@ -637,7 +696,10 @@ class VDOM_sql_query(object):
                 i += 1
 
     def close(self):
-        self.__conn.close()
+        """Close the query's connection; a second call does nothing."""
+        if self.__conn is not None:
+            self.__conn.close()
+            self.__conn = None
 
     def commit(self):
         if self.__conn:

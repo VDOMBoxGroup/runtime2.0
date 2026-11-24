@@ -202,7 +202,7 @@ class VDOM_database(object):
         # if not self.database or (not self.database.is_ready and not self.database.open()):
         if not self.database:
             raise Exception("Application: \"%s\". Database with name \"%s\" does not exist" % (application.id, self.__name))
-        elif not self.database.is_ready and not self.database.open():
+        elif not self.database.ensure_ready():
             raise Exception("Database with name \"%s\" could not be opened" % self.__name)
         self.__conn = self.database.get_connection()
         self.__cur = self.__conn.cursor()

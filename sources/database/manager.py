@@ -185,7 +185,6 @@ class VDOM_database_manager(object):
                         values.append(cell.firstChild.nodeValue)
                 if values:
                     tbl.addrow_from_list(values)
-        database.get_connection().commit()
 
     def create_from_tar(self, database, xml_data):
         """Creation of database from tar archive"""

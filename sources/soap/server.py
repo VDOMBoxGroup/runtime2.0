@@ -2596,9 +2596,12 @@ class VDOM_web_services_server:
         if "True" == script:
             _script = True
         query = VDOM_sql_query(appid, dbid, sql, None, _script)
-        last_id = query.lastrowid
-        query.commit()
-        result = query.fetchall_xml()
+        try:
+            last_id = query.lastrowid
+            query.commit()
+            result = query.fetchall_xml()
+        finally:
+            query.close()
         if last_id:
             result += "\n<LastRowID>%s</LastRowID>" % last_id
         return result
