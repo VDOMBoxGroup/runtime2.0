@@ -1586,11 +1586,8 @@ def p_error(p):
             raise errors.syntax_error("CR/LF", p.lineno)
         elif isinstance(p.value, tuple):
             raise errors.syntax_error(p.value[1], p.lineno)
-        elif isinstance(p.value, bytes):
-            raise errors.syntax_error(p.value, p.lineno)
-        else:
-            debug("!!! STRANGE LEXTOKEN VALUE !!!", console=True)
-            raise errors.syntax_error(p.value, p.lineno)
+        # the value of a token is its text (a str since Python 3, where this
+        # read `bytes` and shouted about every ordinary syntax error)
         raise errors.syntax_error(p.value, p.lineno)
     else:
         raise errors.unknown_syntax_error
