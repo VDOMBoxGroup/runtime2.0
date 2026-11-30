@@ -2,6 +2,10 @@
 from __future__ import absolute_import
 
 import copy
+import hmac
+import os
+import time
+from collections import OrderedDict
 
 from .session import VDOM_session
 from utils.semaphore import VDOM_semaphore
@@ -19,6 +23,10 @@ class VDOM_session_manager(dict):
         dict.__init__(self)
         self.__timeout = VDOM_CONFIG["SESSION-LIFETIME"]
         self.__sem = VDOM_semaphore()
+        # ids replaced a moment ago (replace): fingerprints only, under a
+        # secret of this process, and no more than SESSION_REPLACED_MAX
+        self.__replaced = OrderedDict()
+        self.__secret = os.urandom(32)
         # start clean thread
         self.__daemon = VDOM_session_cleaner(self)
         self.__daemon.start()
@@ -46,6 +54,42 @@ class VDOM_session_manager(dict):
 
     def remove_session(self, session_id):
         self.__delitem__(session_id)
+
+    def replace(self, session_id):
+        """Take out a session whose id was just replaced by a new one: no new
+        request finds it. The object is left as it is to the requests that
+        hold it - its context is not emptied under them. Its id is remembered
+        for SESSION_REPLACED_DELAY seconds, so that a late request with it
+        does not overwrite the new cookie (request/request.py)."""
+        mark = self.__fingerprint(session_id)
+        self.__sem.lock()
+        try:
+            if dict.__contains__(self, session_id):
+                dict.__delitem__(self, session_id)
+            now = time.time()
+            self.__replaced.pop(mark, None)
+            self.__replaced[mark] = now
+            while self.__replaced:
+                oldest, at = next(iter(self.__replaced.items()))
+                if at > now - settings.SESSION_REPLACED_DELAY and len(self.__replaced) <= settings.SESSION_REPLACED_MAX:
+                    break
+                del self.__replaced[oldest]
+        finally:
+            self.__sem.unlock()
+
+    def replaced(self, session_id):
+        """Whether `session_id` was replaced less than SESSION_REPLACED_DELAY
+        seconds ago."""
+        mark = self.__fingerprint(session_id)
+        self.__sem.lock()
+        try:
+            at = self.__replaced.get(mark)
+        finally:
+            self.__sem.unlock()
+        return at is not None and at > time.time() - settings.SESSION_REPLACED_DELAY
+
+    def __fingerprint(self, session_id):
+        return hmac.new(self.__secret, str(session_id).encode("utf-8"), "sha256").digest()
 
     def session_exists(self, session_id):
         return self.__contains__(session_id)

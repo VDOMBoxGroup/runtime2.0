@@ -64,6 +64,10 @@ AUTOSAVE_APPLICATIONS = True  # periodically save application
 # sessions
 
 SESSION_LIFETIME = 1200  # life time for web sessions
+# after a sign-in gives a new session id, a request still carrying the old one
+# gets no cookie for this many seconds; at most this many ids are remembered
+SESSION_REPLACED_DELAY = 300
+SESSION_REPLACED_MAX = 10000
 
 # cookies
 

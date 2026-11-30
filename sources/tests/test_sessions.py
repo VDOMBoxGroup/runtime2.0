@@ -267,3 +267,26 @@ def test_soap_names_no_bluemail_session(soap):
     bd = bluemail_session()
     request, taken = soap_call(bd)
     assert not taken and managers.session_manager[bd] is not None
+
+
+# ---------------------------------------------------------------- an id just replaced does not replace the new cookie
+
+def test_late_request_with_a_replaced_id_sets_no_cookie(sessions):
+    old = sessions.create_session()
+    sessions.replace(old)
+    late = web_request(cookie="sid=%s" % old)
+    assert late.session().id() != old and response_sid(late) is None
+    assert sessions[old] is None
+    # an id never seen is a new visitor: it gets its cookie
+    unknown = web_request(cookie="sid=0123456789abcdef")
+    assert response_sid(unknown) == unknown.session().id()
+
+
+def test_replaced_ids_are_forgotten(sessions, monkeypatch):
+    monkeypatch.setattr(settings, "SESSION_REPLACED_MAX", 3)
+    olds = [sessions.create_session() for _ in range(5)]
+    for sid in olds:
+        sessions.replace(sid)
+    assert [sessions.replaced(sid) for sid in olds] == [False, False, True, True, True]
+    monkeypatch.setattr(settings, "SESSION_REPLACED_DELAY", -1)
+    assert not sessions.replaced(olds[-1])

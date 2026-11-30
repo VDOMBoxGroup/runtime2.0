@@ -74,19 +74,28 @@ def cookie_values(header, name):
 
 
 def cookie_session(header):
-    """The session a request's Cookie header names: (sid, ambiguous).
+    """The session a request's Cookie header names: (sid, quiet).
 
     A value naming no live session is left aside: an old cookie from another
     path, or a session over. One live session remaining is the request's. Two
     or more is a refusal - (None, True): nothing says which is the visitor's,
-    and one may have been written by a neighbouring site."""
-    live = []
+    and one may have been written by a neighbouring site.
+
+    `quiet` says the response must not set the cookie: after a refusal, or
+    when the only id given was replaced a moment ago (a sign-in). A request
+    that left before the new cookie arrived - another tab, a periodic call -
+    must not put an anonymous session in its place and sign the person out."""
+    live, replaced = [], False
     for value in cookie_values(header, "sid"):
-        if value and value not in live and managers.session_manager[value] is not None:
+        if not value or value in live:
+            continue
+        if managers.session_manager[value] is not None:
             live.append(value)
+        elif managers.session_manager.replaced(value):
+            replaced = True
     if len(live) == 1:
         return live[0], False
-    return None, len(live) > 1
+    return None, len(live) > 1 or replaced
 
 
 class MFSt(FieldStorage):
@@ -264,7 +273,7 @@ class VDOM_request(object):
         # form or a JSON body names no session - a link could otherwise put a
         # visitor in a session chosen for them. It is replaced below by the
         # session the request really has.
-        sid, ambiguous = cookie_session(headers.get("cookie"))
+        sid, quiet = cookie_session(headers.get("cookie"))
         if sid is None:
             sid = managers.session_manager.create_session()
         self.__cookies["sid"] = sid
@@ -279,10 +288,9 @@ class VDOM_request(object):
         if settings.SAME_SITE_NONE:
             self.__response_cookies["sid"]["secure"] = True
             self.__response_cookies["sid"]["samesite"] = "None"
-        if ambiguous:
-            # Two live sessions named: this request gets a session of its own,
-            # and no cookie - set on "/", it would replace the visitor's and
-            # leave the other one to be taken by the next request.
+        if quiet:
+            # this request gets a session of its own, and no cookie: set on
+            # "/", it would replace the visitor's (cookie_session)
             del self.__response_cookies["sid"]
         args["sid"] = sid
         self.__session = managers.session_manager[sid]
