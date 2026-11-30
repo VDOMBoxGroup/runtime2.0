@@ -57,6 +57,38 @@ def content_disposition_name(filename):
     return "filename=\"%s\"; filename*=UTF-8''%s" % (plain, quoted)
 
 
+def cookie_values(header, name):
+    """Every value the Cookie header gives `name`, in order.
+
+    BaseCookie keeps one value per name, the last; a browser sends one per
+    path and domain the cookie was set on, all under the same name."""
+    values = []
+    for pair in (header or "").split(";"):
+        key, sep, value = pair.partition("=")
+        if sep and key.strip() == name:
+            value = value.strip()
+            if len(value) > 1 and value[0] == value[-1] == '"':
+                value = value[1:-1]
+            values.append(value)
+    return values
+
+
+def cookie_session(header):
+    """The session a request's Cookie header names: (sid, ambiguous).
+
+    A value naming no live session is left aside: an old cookie from another
+    path, or a session over. One live session remaining is the request's. Two
+    or more is a refusal - (None, True): nothing says which is the visitor's,
+    and one may have been written by a neighbouring site."""
+    live = []
+    for value in cookie_values(header, "sid"):
+        if value and value not in live and managers.session_manager[value] is not None:
+            live.append(value)
+    if len(live) == 1:
+        return live[0], False
+    return None, len(live) > 1
+
+
 class MFSt(FieldStorage):
     def make_file(self, binary=None):
         # cgi keeps a part in memory until it passes 1000 bytes, then calls
@@ -228,26 +260,14 @@ class VDOM_request(object):
             if "adobeair" in self.__headers.headers()["user-agent"].lower():
                 self.fault_type_http_code = 200
 
-        # session
-        sid = ""
-        if "sid" in args:
-            # debug("Got session from arguments "+str(args["sid"]))
-            sid = args["sid"][0]
-        elif "sid" in self.__cookies:
-            # debug("Got session from cookies "+cookies["sid"].value)
-            sid = self.__cookies["sid"].value
-        if sid == "":
+        # session: the cookie's, and nothing else. A `sid` in the query, the
+        # form or a JSON body names no session - a link could otherwise put a
+        # visitor in a session chosen for them. It is replaced below by the
+        # session the request really has.
+        sid, ambiguous = cookie_session(headers.get("cookie"))
+        if sid is None:
             sid = managers.session_manager.create_session()
-            # debug("Created session " + sid)
-        else:
-            x = managers.session_manager[sid]
-            if x is None:
-                # debug("Session " + sid + " expired")
-                sid = managers.session_manager.create_session()
-        # debug("Session ID "+str(sid))
         self.__cookies["sid"] = sid
-
-        #  if sid not in args.get('sid', []):
         self.__response_cookies["sid"] = sid
         # One session per site, not one per directory. Without a Path the
         # browser scopes the cookie to the directory of the request that set
@@ -259,6 +279,11 @@ class VDOM_request(object):
         if settings.SAME_SITE_NONE:
             self.__response_cookies["sid"]["secure"] = True
             self.__response_cookies["sid"]["samesite"] = "None"
+        if ambiguous:
+            # Two live sessions named: this request gets a session of its own,
+            # and no cookie - set on "/", it would replace the visitor's and
+            # leave the other one to be taken by the next request.
+            del self.__response_cookies["sid"]
         args["sid"] = sid
         self.__session = managers.session_manager[sid]
         self.__arguments = VDOM_request_arguments(args)
