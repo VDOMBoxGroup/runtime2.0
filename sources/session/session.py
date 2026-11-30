@@ -25,6 +25,10 @@ class VDOM_session(dict):
         # a SOAP session (soap/server.py open_session): used through its key
         # only, never named by a web page; set by the server only
         self.soap = False
+        # whether a request ever came back with this session's cookie: a
+        # session the browser never returned was given to a browser that
+        # does not keep the cookie (admin/e2vdom.py refusal)
+        self.cookie_seen = False
 
     def id(self):
         """access id property"""

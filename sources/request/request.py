@@ -310,6 +310,8 @@ class VDOM_request(object):
         sid, self.session_source = cookie_session(headers.get("cookie"))
         if sid is None:
             sid = managers.session_manager.create_session()
+        else:
+            managers.session_manager[sid].cookie_seen = True
         self.__cookies["sid"] = sid
         self.__set_session_cookie(sid)
         if self.session_source in QUIET_SOURCES:

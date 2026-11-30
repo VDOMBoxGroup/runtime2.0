@@ -398,9 +398,10 @@ def test_parallel_sign_ins_with_the_same_old_id(sessions):
 class Browser(object):
     """A page with an event sent as soon as it is loaded, and the browser's cookie jar."""
 
-    def __init__(self, sessions, cookies=True):
+    def __init__(self, sessions, cookies=True, accepts=True):
         self.sessions = sessions
-        self.cookies = cookies
+        self.cookies = cookies   # sends its cookies
+        self.accepts = accepts   # takes the new ones
         self.jar = []
 
     def header(self):
@@ -408,7 +409,7 @@ class Browser(object):
 
     def keep(self, request):
         given = response_sid(request)
-        if self.cookies and given:
+        if self.cookies and self.accepts and given:
             self.jar = [given]
 
     def load(self):
@@ -472,3 +473,10 @@ def test_no_reload_loop(host):
     shown = "fedcba9876543210"
     reloads, answer = expired.open_page(shown)
     assert reloads == 1 and b"<STATE" in answer
+    # a dead cookie kept, and the new ones refused (another path, a frame): one reload at most, then a message
+    stuck = Browser(sessions, accepts=False)
+    stuck.jar = ["0123456789abcdef"]
+    reloads, answer = stuck.open_page()
+    assert reloads == 0 and b"<ERROR>" in answer and b"cookies" in answer
+    reloads, answer = stuck.open_page("fedcba9876543210")  # a page from before, its session over
+    assert reloads == 1 and b"<ERROR>" in answer and b"cookies" in answer

@@ -151,10 +151,12 @@ def disposable(session):
 # by where the request's session came from (request/request.py cookie_session).
 # A reload helps only when the page loaded again will be in the session its
 # next events come with: the browser sent one live session ("cookie"), or a
-# dead one and is given a new cookie now ("expired"). Otherwise - no cookie
-# kept at all, an id just replaced, two sessions - every load would get yet
-# another session and an event sent on load would reload it without end: the
-# page is told why instead, once.
+# dead one and is given a new cookie now ("expired") - unless the page's own
+# session is one this browser was given and never sent back: it keeps a dead
+# cookie and refuses new ones (another path, a frame), and every load would be
+# "expired" again. Otherwise - no cookie kept at all, an id just replaced, two
+# sessions - every load would get yet another session and an event sent on
+# load would reload it without end: the page is told why instead, once.
 RELOADING_SOURCES = ("cookie", "expired")
 REFUSALS = {
     "new": "This page needs the cookies of this site: allow them, then reload the page.",
@@ -164,11 +166,15 @@ REFUSALS = {
 }
 
 
-def refusal(request):
-    """The answer to events that name another session than the cookie's."""
-    if request.session_source in RELOADING_SOURCES:
+def refusal(request, named):
+    """The answer to events that name another session than the cookie's;
+    `named` is the session they name, None when it is over."""
+    source = request.session_source
+    if source == "expired" and named is not None and not named.cookie_seen:
+        source = "new"  # cookies not kept: the reason is the same
+    if source in RELOADING_SOURCES:
         return b"<ACTIONS><SESSIONISOVER /></ACTIONS>"
-    return b"<ERROR>%s</ERROR>" % REFUSALS[request.session_source].encode("utf-8")
+    return b"<ERROR>%s</ERROR>" % REFUSALS[source].encode("utf-8")
 
 
 def run(request):
@@ -202,7 +208,7 @@ def run(request):
             target = managers.session_manager[ev.sid] if ev.sid else None
             if target is None or not target.bd_scope:
                 debug("Event: the page names another session than its cookie's")
-                request.write(refusal(request))
+                request.write(refusal(request, target))
                 return
             sid = ev.sid
             request.set_session_id(sid, remove_old=disposable(request.session()))
