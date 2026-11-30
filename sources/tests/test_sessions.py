@@ -334,3 +334,141 @@ def test_sign_in_is_refused_where_nobody_learns_the_new_id(sessions):
     with pytest.raises(RuntimeError):
         sign_in(request)
     assert sessions[bd] is not None
+
+
+# ---------------------------------------------------------------- second review: lost answers, two sessions, protocols
+
+def test_lost_sign_in_answer_then_sign_in_again(sessions):
+    first = web_request("/login")
+    old = first.session().id()
+    sign_in(first, "marie")  # its answer never reaches the browser: it still sends the old id
+    late = web_request("/home", cookie="sid=%s" % old)
+    assert late.session_source == "replaced" and response_sid(late) is None
+    again = web_request("/login", cookie="sid=%s" % old)
+    assert again.renewal_refused() is None
+    sign_in(again, "marie")
+    assert response_sid(again) == again.session().id() != old
+    assert web_request("/home", cookie="sid=%s" % again.session().id()).session()["current_user"] == "marie"
+
+
+def test_two_live_sessions_refuse_sign_in_clearly(sessions):
+    from request.request import SessionRenewRefused
+    one, two = sessions.create_session(), sessions.create_session()
+    request = web_request("/login", cookie="sid=%s; sid=%s" % (one, two))
+    assert request.session_source == "ambiguous" and request.renewal_refused() == "ambiguous"
+    with pytest.raises(SessionRenewRefused) as refused:
+        sign_in(request)
+    message = str(refused.value)
+    assert refused.value.reason == "ambiguous" and "two sessions" in message
+    assert one not in message and two not in message and request.session().id() not in message
+    assert sessions[one] is not None and sessions[two] is not None and response_sid(request) is None
+
+
+def test_soap_and_bluemail_ids_in_a_cookie_are_ignored(sessions):
+    soap_sid = sessions.create_session()
+    sessions[soap_sid].soap = True
+    bd = bluemail_session()
+    for named in (soap_sid, bd):
+        request = web_request(cookie="sid=%s" % named)
+        assert request.session().id() != named and request.session_source == "expired"
+        assert response_sid(request) == request.session().id()
+        assert sessions[named] is not None
+    # beside a web session, they do not make it ambiguous
+    web = sessions.create_session()
+    request = web_request(cookie="sid=%s; sid=%s; sid=%s" % (soap_sid, bd, web))
+    assert request.session().id() == web and request.session_source == "cookie"
+
+
+def test_parallel_sign_ins_with_the_same_old_id(sessions):
+    old = web_request().session().id()
+    first = web_request("/login", cookie="sid=%s" % old)
+    second = web_request("/login", cookie="sid=%s" % old)
+    sign_in(first, "marie")
+    sign_in(second, "paul")
+    a, b = first.session(), second.session()
+    assert len({a.id(), b.id(), old}) == 3 and sessions[old] is None
+    assert a["current_user"] == "marie" and b["current_user"] == "paul"
+    assert response_sid(first) == a.id() and response_sid(second) == b.id()
+    # the browser keeps the last cookie it received: it works, and is Paul's only
+    assert web_request(cookie="sid=%s" % b.id()).session()["current_user"] == "paul"
+
+
+# ---------------------------------------------------------------- no reload loop
+
+class Browser(object):
+    """A page with an event sent as soon as it is loaded, and the browser's cookie jar."""
+
+    def __init__(self, sessions, cookies=True):
+        self.sessions = sessions
+        self.cookies = cookies
+        self.jar = []
+
+    def header(self):
+        return "; ".join("sid=%s" % sid for sid in self.jar) if self.cookies and self.jar else None
+
+    def keep(self, request):
+        given = response_sid(request)
+        if self.cookies and given:
+            self.jar = [given]
+
+    def load(self):
+        request = web_request("/home", cookie=self.header())
+        self.keep(request)
+        return request.session().id()  # the page's SESSION_ID
+
+    def event(self, page_sid):
+        from admin import e2vdom
+        request = web_request("/e2vdom.py", cookie=self.header(), method="post",
+                              body=("datafield=" + quote(datafield(page_sid))).encode())
+        e2vdom.run(request)
+        self.keep(request)
+        return request.output()
+
+    def open_page(self, page_sid=None, limit=5):
+        """Loads the page (unless one is already shown), sends its event, reloads on SESSIONISOVER:
+        (reloads, last answer)."""
+        page_sid = page_sid or self.load()
+        reloads = 0
+        while True:
+            answer = self.event(page_sid)
+            if b"SESSIONISOVER" not in answer or reloads == limit:
+                return reloads, answer
+            reloads += 1
+            page_sid = self.load()
+
+
+def test_no_reload_loop(host):
+    sessions = managers.session_manager
+    # an ordinary visitor: no reload
+    browser = Browser(sessions)
+    reloads, answer = browser.open_page()
+    assert reloads == 0 and b"<STATE" in answer
+    # another tab signed in: the page shown has the old id, the jar the new one: one reload
+    shown = browser.load()
+    login = web_request("/login", cookie=browser.header())
+    sign_in(login)
+    browser.keep(login)
+    reloads, answer = browser.open_page(shown)
+    assert reloads == 1 and b"<STATE" in answer
+    # the answer of a sign-in lost: the jar keeps the replaced id
+    lost = Browser(sessions)
+    lost.load()
+    login = web_request("/login", cookie=lost.header())
+    sign_in(login)
+    reloads, answer = lost.open_page()
+    assert reloads == 0 and b"<ERROR>" in answer and b"changed" in answer
+    # two live sessions
+    two = Browser(sessions)
+    two.jar = [sessions.create_session(), sessions.create_session()]
+    reloads, answer = two.open_page()
+    assert reloads == 0 and b"<ERROR>" in answer and b"two sessions" in answer
+    # no cookie kept (a frame on another site, third party cookies blocked)
+    blocked = Browser(sessions, cookies=False)
+    reloads, answer = blocked.open_page()
+    assert reloads == 0 and b"<ERROR>" in answer and b"cookies" in answer
+    # a session over: one reload, then the page works
+    expired = Browser(sessions)
+    expired.jar = ["0123456789abcdef"]
+    shown = "fedcba9876543210"
+    reloads, answer = expired.open_page(shown)
+    assert reloads == 1 and b"<STATE" in answer

@@ -147,6 +147,30 @@ def disposable(session):
         and not session.user and not session.bd_scope and len(session) == 0
 
 
+# What a page is told when its events name another session than its cookie's,
+# by where the request's session came from (request/request.py cookie_session).
+# A reload helps only when the page loaded again will be in the session its
+# next events come with: the browser sent one live session ("cookie"), or a
+# dead one and is given a new cookie now ("expired"). Otherwise - no cookie
+# kept at all, an id just replaced, two sessions - every load would get yet
+# another session and an event sent on load would reload it without end: the
+# page is told why instead, once.
+RELOADING_SOURCES = ("cookie", "expired")
+REFUSALS = {
+    "new": "This page needs the cookies of this site: allow them, then reload the page.",
+    "replaced": "Your session has changed: reload the page or sign in again.",
+    "ambiguous": "This browser holds two sessions for this site: close the other tabs or "
+                 "clear this site's cookies, then sign in again.",
+}
+
+
+def refusal(request):
+    """The answer to events that name another session than the cookie's."""
+    if request.session_source in RELOADING_SOURCES:
+        return b"<ACTIONS><SESSIONISOVER /></ACTIONS>"
+    return b"<ERROR>%s</ERROR>" % REFUSALS[request.session_source].encode("utf-8")
+
+
 def run(request):
     args = request.arguments().arguments()
     request.render_type = "e2vdom"
@@ -171,15 +195,14 @@ def run(request):
         # name another one only from a BlueMail page: its session travels in
         # the page, and the visitor's own session on this site, if the iframe
         # carried its cookie, stays as it was. Any other page naming another
-        # session is asked to reload: nothing runs, no session is changed or
-        # removed.
+        # session is refused: nothing runs, no session is changed or removed.
         if sid != ev.sid:
             # the getter, not session_exists: it drops an expired session,
             # which set_session_id would otherwise install as None
             target = managers.session_manager[ev.sid] if ev.sid else None
             if target is None or not target.bd_scope:
                 debug("Event: the page names another session than its cookie's")
-                request.write(b"<ACTIONS><SESSIONISOVER /></ACTIONS>")
+                request.write(refusal(request))
                 return
             sid = ev.sid
             request.set_session_id(sid, remove_old=disposable(request.session()))
