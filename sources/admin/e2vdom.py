@@ -167,35 +167,35 @@ def run(request):
             debug("Unable to parse data: %s" % error)
             raise Exception("Unable to parse e2vdom data")
         app = request.application()
-        if sid is None and ev.sid:
-            sid = ev.sid
-            debug("Got no session id in args")
+        # `sid` is the cookie's session (request/request.py). The events may
+        # name another one only from a BlueMail page: its session travels in
+        # the page, and the visitor's own session on this site, if the iframe
+        # carried its cookie, stays as it was. Any other page naming another
+        # session is asked to reload: nothing runs, no session is changed or
+        # removed.
         if sid != ev.sid:
-            debug("Got different  session id in args: %s <> %s" % (sid, ev.sid))
             # the getter, not session_exists: it drops an expired session,
             # which set_session_id would otherwise install as None
-            target = managers.session_manager[ev.sid]
-            if target is not None:
-                sid = ev.sid
-                if target.bd_scope:
-                    # a BlueMail page names its session in the datafield; the
-                    # visitor's own session on this site stays as it was
-                    request.set_session_id(sid, remove_old=disposable(request.session()))
-                    request.sid = sid
-                    cookies = request.response_cookies()
-                    if "sid" in cookies:
-                        del cookies["sid"]
-                else:
-                    request.set_session_id(sid)
+            target = managers.session_manager[ev.sid] if ev.sid else None
+            if target is None or not target.bd_scope:
+                debug("Event: the page names another session than its cookie's")
+                request.write(b"<ACTIONS><SESSIONISOVER /></ACTIONS>")
+                return
+            sid = ev.sid
+            request.set_session_id(sid, remove_old=disposable(request.session()))
+            request.sid = sid
+            cookies = request.response_cookies()
+            if "sid" in cookies:
+                del cookies["sid"]
         # the state of the session the events are for, read once it is known:
-        # read before, it came from the cookie's session - another one when
-        # the page runs in a frame without third party cookies
+        # read before, it came from the cookie's session - another one for
+        # a BlueMail page
         # TODO: Check ev.state for correct values - may be incorrect state value
         try:
             state = request.session().states[ev.state]
         except (KeyError, IndexError, TypeError):
             state = None
-        scope = request.session().bd_scope if sid == ev.sid else None
+        scope = request.session().bd_scope
         if scope:
             # its application, whatever the host's is
             if ev.appid != scope["application"]:
@@ -212,10 +212,6 @@ def run(request):
             debug("Event: Application mismatch")
         elif state is None:
             debug("Event: Unknown state")
-        elif sid != ev.sid:
-            debug("Event: Session mismatch")
-            rr = "<SESSIONISOVER />"
-            request.write(b"<ACTIONS>%s</ACTIONS>" % rr.encode("utf-8"))
         else:
             request.last_state = state
 #            debug("INCOMING STATE: %s"%request.last_state["#"])

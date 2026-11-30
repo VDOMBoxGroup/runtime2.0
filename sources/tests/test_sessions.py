@@ -115,3 +115,82 @@ def test_several_sid_cookies(sessions):
     # the same one twice is one
     request = web_request(cookie="sid=%s; sid=%s" % (mine, mine))
     assert request.session().id() == mine
+
+
+# ---------------------------------------------------------------- e2vdom: the events name the cookie's session
+
+def datafield(sid, application=APPLICATION):
+    return ("<EVENTS><APPLICATION ID='%s'/><SESSION ID='%s'/>"
+            "<EVENT objSrcID='o_aaaa' name='click'></EVENT><STATE value='0' /></EVENTS>"
+            % (application, sid))
+
+
+@pytest.fixture
+def host(monkeypatch, sessions):
+    """An application whose events reach nothing, and a BlueMail transport
+    that says what it received."""
+    from admin import bluedynamic
+    received = []
+    application = SimpleNamespace(id=APPLICATION, objects=SimpleNamespace(catalog={}),
+                                  events=SimpleNamespace(catalog={}))
+    monkeypatch.setattr(managers, "memory", SimpleNamespace(applications={APPLICATION: application}), raising=False)
+    monkeypatch.setattr(bluedynamic, "events", lambda request, ev, scope: received.append(scope) or {})
+    return SimpleNamespace(application=application, received=received)
+
+
+def send_event(cookie, sid, application=APPLICATION):
+    from admin import e2vdom
+    request = web_request("/e2vdom.py", cookie=cookie, method="post",
+                          body=("datafield=" + quote(datafield(sid, application))).encode())
+    e2vdom.run(request)
+    return request, request.output()
+
+
+def test_event_of_the_cookie_session_runs(host):
+    mine = managers.session_manager.create_session()
+    request, answer = send_event("sid=%s" % mine, mine)
+    assert b"SESSIONISOVER" not in answer and b"<STATE" in answer
+    assert request.session().id() == mine
+
+
+def test_event_naming_another_session_is_refused(host):
+    sessions = managers.session_manager
+    mine, other = sessions.create_session(), sessions.create_session()
+    sessions[other]["current_user"] = "someone"
+    request, answer = send_event("sid=%s" % mine, other)
+    assert b"SESSIONISOVER" in answer and b"<STATE" not in answer
+    assert request.session().id() == mine
+    # nothing removed, nothing changed
+    assert sessions[mine] is not None and sessions[other]["current_user"] == "someone"
+    assert response_sid(request) == mine
+
+
+def bluemail_session(application=APPLICATION):
+    sessions = managers.session_manager
+    sid = sessions.create_session()
+    sessions[sid].bd_scope = {"application": application, "inactivite": 600, "fin": 4102444800}
+    return sid
+
+
+def test_bluemail_event_within_its_scope(host):
+    bd = bluemail_session()
+    visitor = managers.session_manager.create_session()
+    managers.session_manager[visitor]["current_user"] = "visitor"
+    request, answer = send_event("sid=%s" % visitor, bd)
+    assert b"SESSIONISOVER" not in answer and b"<STATE" in answer
+    assert request.session().id() == bd and host.received[-1]["application"] == APPLICATION
+    # the visitor's own session stays, and its cookie is not replaced
+    assert managers.session_manager[visitor]["current_user"] == "visitor"
+    assert response_sid(request) is None
+
+
+def test_bluemail_event_without_cookie(host):
+    bd = bluemail_session()
+    request, answer = send_event(None, bd)
+    assert b"<STATE" in answer and request.session().id() == bd and response_sid(request) is None
+
+
+def test_bluemail_event_out_of_its_scope(host):
+    bd = bluemail_session()
+    request, answer = send_event(None, bd, application="99999999-2222-3333-4444-555555555555")
+    assert b"SESSIONISOVER" in answer and not host.received
