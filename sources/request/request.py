@@ -73,29 +73,63 @@ def cookie_values(header, name):
     return values
 
 
+# Where a request's session comes from (VDOM_request.session_source):
+#   "cookie"     the one live web session its Cookie header names
+#   "new"        no sid cookie at all: a new session
+#   "expired"    sid cookies naming no live web session: a new session
+#   "replaced"   the only id given was replaced a moment ago by a sign-in:
+#                a new session, and no cookie
+#   "ambiguous"  two live web sessions named: a new session, and no cookie
+QUIET_SOURCES = ("replaced", "ambiguous")
+
+
 def cookie_session(header):
-    """The session a request's Cookie header names: (sid, quiet).
+    """The session a request's Cookie header names: (sid or None, source).
 
-    A value naming no live session is left aside: an old cookie from another
-    path, or a session over. One live session remaining is the request's. Two
-    or more is a refusal - (None, True): nothing says which is the visitor's,
-    and one may have been written by a neighbouring site.
+    Only a web session counts: a SOAP session is used through its key and a
+    BlueMail session through its page, never through a cookie. A value naming
+    no live web session is left aside: an old cookie from another path, a
+    session over. One live web session remaining is the request's. Two or
+    more is a refusal: nothing says which is the visitor's, and one may have
+    been written by a neighbouring site.
 
-    `quiet` says the response must not set the cookie: after a refusal, or
-    when the only id given was replaced a moment ago (a sign-in). A request
-    that left before the new cookie arrived - another tab, a periodic call -
-    must not put an anonymous session in its place and sign the person out."""
-    live, replaced = [], False
+    In the two QUIET_SOURCES the response sets no cookie: set on "/", it would
+    replace the visitor's. A request that left before the new cookie of a
+    sign-in arrived - another tab, a periodic call - must not put an anonymous
+    session in its place and sign the person out."""
+    live, replaced, given = [], False, False
     for value in cookie_values(header, "sid"):
         if not value or value in live:
             continue
-        if managers.session_manager[value] is not None:
+        given = True
+        session = managers.session_manager[value]
+        if session is not None and not session.soap and not session.bd_scope:
             live.append(value)
-        elif managers.session_manager.replaced(value):
+        elif session is None and managers.session_manager.replaced(value):
             replaced = True
     if len(live) == 1:
-        return live[0], False
-    return None, len(live) > 1 or replaced
+        return live[0], "cookie"
+    if live:
+        return None, "ambiguous"
+    if replaced:
+        return None, "replaced"
+    return None, "expired" if given else "new"
+
+
+class SessionRenewRefused(RuntimeError):
+    """A new session id cannot be given here (VDOM_request.renew_session).
+    The message says why to the person, and never names a session."""
+
+    MESSAGES = {
+        "ambiguous": "This browser holds two sessions for this site: close the other tabs or "
+                     "clear this site's cookies, then sign in again.",
+        "no-cookie": "This request cannot open a session: sign in from a page of the site.",
+        "protocol": "A SOAP or BlueMail session cannot be used to sign in.",
+    }
+
+    def __init__(self, reason):
+        RuntimeError.__init__(self, self.MESSAGES[reason])
+        self.reason = reason
 
 
 class MFSt(FieldStorage):
@@ -273,24 +307,14 @@ class VDOM_request(object):
         # form or a JSON body names no session - a link could otherwise put a
         # visitor in a session chosen for them. It is replaced below by the
         # session the request really has.
-        sid, quiet = cookie_session(headers.get("cookie"))
+        sid, self.session_source = cookie_session(headers.get("cookie"))
         if sid is None:
             sid = managers.session_manager.create_session()
         self.__cookies["sid"] = sid
-        self.__response_cookies["sid"] = sid
-        # One session per site, not one per directory. Without a Path the
-        # browser scopes the cookie to the directory of the request that set
-        # it: a session born on /bestseller/api/reprise was only ever sent back
-        # to /bestseller/api/*, and /bestseller/file/* - same app, same user -
-        # started another, anonymous one and answered 403. Every response
-        # re-sets this cookie, so each sub-path could hold its own sid.
-        self.__response_cookies["sid"]["path"] = "/"
-        if settings.SAME_SITE_NONE:
-            self.__response_cookies["sid"]["secure"] = True
-            self.__response_cookies["sid"]["samesite"] = "None"
-        if quiet:
-            # this request gets a session of its own, and no cookie: set on
-            # "/", it would replace the visitor's (cookie_session)
+        self.__set_session_cookie(sid)
+        if self.session_source in QUIET_SOURCES:
+            # this request gets a session of its own, and no cookie
+            # (cookie_session); only a sign-in may set one (renew_session)
             del self.__response_cookies["sid"]
         args["sid"] = sid
         self.__session = managers.session_manager[sid]
@@ -336,6 +360,20 @@ class VDOM_request(object):
 
         self.last_state = self.__session.states[0]
         self.next_state = None
+
+    def __set_session_cookie(self, sid):
+        """The response cookie naming `sid`, with its attributes."""
+        self.__response_cookies["sid"] = sid
+        # One session per site, not one per directory. Without a Path the
+        # browser scopes the cookie to the directory of the request that set
+        # it: a session born on /bestseller/api/reprise was only ever sent back
+        # to /bestseller/api/*, and /bestseller/file/* - same app, same user -
+        # started another, anonymous one and answered 403. Every response
+        # re-sets this cookie, so each sub-path could hold its own sid.
+        self.__response_cookies["sid"]["path"] = "/"
+        if settings.SAME_SITE_NONE:
+            self.__response_cookies["sid"]["secure"] = True
+            self.__response_cookies["sid"]["samesite"] = "None"
 
     def collect_files(self):
         """Replacement for destructor needed for temp files cleanup"""
@@ -488,12 +526,14 @@ class VDOM_request(object):
         one is replaced (session manager `replace`): a request that holds it
         still ends with it, no new request finds it.
 
-        Refused (RuntimeError), nothing changed, when nobody would learn the
-        new id: a response that sets no cookie (a resource, a BlueMail), or a
-        SOAP or BlueMail session. Answers the new id."""
+        Refused with SessionRenewRefused, nothing changed, for the reasons
+        renewal_refused gives. Its caller verifies the person first, asks
+        renewal_refused, and only then signs the previous person out: a
+        refusal leaves the session as it was. Answers the new id."""
+        reason = self.renewal_refused()
+        if reason:
+            raise SessionRenewRefused(reason)
         old = self.__session
-        if old.soap or old.bd_scope or "sid" not in self.__response_cookies:
-            raise RuntimeError("This request cannot give its session a new id")
         manager = managers.session_manager
         sid = manager.create_session()
         new = manager[sid]
@@ -512,9 +552,30 @@ class VDOM_request(object):
         self.sid = sid
         self.__cookies["sid"] = sid
         self.args.arguments()["sid"] = sid
-        self.__response_cookies["sid"] = sid
+        self.__set_session_cookie(sid)
         manager.replace(old.id())
         return sid
+
+    def renewal_refused(self):
+        """Why renew_session would refuse, or None.
+
+        "protocol": a SOAP or BlueMail session, which no browser holds.
+        "ambiguous": the browser named two live sessions (cookie_session); a
+        cookie set on "/" would not remove the other one.
+        "no-cookie": the response sets no cookie - a resource, a BlueMail -
+        so nobody would learn the new id. A request whose only id was just
+        replaced ("replaced") is the exception: it is quiet so that a late
+        request cannot sign the person out, but a sign-in, whose person has
+        just been verified, gives it its cookie - the answer of an earlier
+        sign-in may have been lost on the way."""
+        session = self.__session
+        if session.soap or session.bd_scope:
+            return "protocol"
+        if self.session_source == "ambiguous":
+            return "ambiguous"
+        if "sid" not in self.__response_cookies and self.session_source != "replaced":
+            return "no-cookie"
+        return None
 
     def use_soap_session(self, sid):
         """Run this SOAP call in the session it names, if that is a SOAP
