@@ -290,3 +290,47 @@ def test_replaced_ids_are_forgotten(sessions, monkeypatch):
     assert [sessions.replaced(sid) for sid in olds] == [False, False, True, True, True]
     monkeypatch.setattr(settings, "SESSION_REPLACED_DELAY", -1)
     assert not sessions.replaced(olds[-1])
+
+
+# ---------------------------------------------------------------- a sign-in gives a new id
+
+def sign_in(request, user="marie"):
+    """What erm_proadmin.login does once the password is checked."""
+    request.renew_session(keep=("lang",), values={"current_user": user})
+
+
+def test_a_fixed_id_does_not_survive_sign_in(sessions):
+    # an id obtained before the sign-in - set in the visitor's browser by somebody else
+    fixed = web_request().session().id()
+    sessions[fixed]["lang"] = "fr"
+    sessions[fixed]["company"] = "chosen before"
+    request = web_request("/login", cookie="sid=%s" % fixed)
+    old_object = request.session()
+    sign_in(request)
+    new = request.session()
+    assert new.id() != fixed and request.sid == new.id() and response_sid(request) == new.id()
+    assert request.arguments().arguments()["sid"] == new.id()
+    # a closed list is kept, the rest is not
+    assert new["current_user"] == "marie" and new["lang"] == "fr" and new["company"] is None
+    # the fixed id opens nothing: neither the person, nor the old session
+    assert sessions[fixed] is None
+    later = web_request("/home", cookie="sid=%s" % fixed)
+    assert later.session().id() != new.id() and later.session()["current_user"] is None
+    # the old object still answers the request that held it, without the person
+    assert old_object["current_user"] is None
+    # the new id is the visitor's from now on
+    assert web_request("/home", cookie="sid=%s" % new.id()).session()["current_user"] == "marie"
+
+
+def test_sign_in_is_refused_where_nobody_learns_the_new_id(sessions):
+    request = web_request()
+    del request.response_cookies()["sid"]
+    with pytest.raises(RuntimeError):
+        sign_in(request)
+    assert request.session()["current_user"] is None
+    bd = bluemail_session()
+    request = web_request(cookie="sid=%s" % bd)
+    request.set_session_id(bd, remove_old=False)
+    with pytest.raises(RuntimeError):
+        sign_in(request)
+    assert sessions[bd] is not None

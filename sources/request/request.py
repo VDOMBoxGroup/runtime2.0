@@ -476,6 +476,46 @@ class VDOM_request(object):
         if remove_old:
             managers.session_manager.remove_session(old_sid)
 
+    def renew_session(self, keep=(), values=None):
+        """Give the visitor a new session, under a new id: a sign-in does it,
+        so that an id known before - set by somebody else, or seen - is worth
+        nothing once the person is signed in.
+
+        The new session takes the values named in `keep` from the old one and
+        then `values`; nothing else - not the page states, the files, the
+        BlueMail scope or the context, except the application. In order: the
+        new session is complete, the response cookie names it, and the old
+        one is replaced (session manager `replace`): a request that holds it
+        still ends with it, no new request finds it.
+
+        Refused (RuntimeError), nothing changed, when nobody would learn the
+        new id: a response that sets no cookie (a resource, a BlueMail), or a
+        SOAP or BlueMail session. Answers the new id."""
+        old = self.__session
+        if old.soap or old.bd_scope or "sid" not in self.__response_cookies:
+            raise RuntimeError("This request cannot give its session a new id")
+        manager = managers.session_manager
+        sid = manager.create_session()
+        new = manager[sid]
+        try:
+            for key in keep:
+                if key in old:
+                    new[key] = old[key]
+            for key, value in (values or {}).items():
+                new[key] = value
+            if old.context.get("application_id"):
+                new.context["application_id"] = old.context["application_id"]
+        except Exception:
+            manager.remove_session(sid)
+            raise
+        self.__session = new
+        self.sid = sid
+        self.__cookies["sid"] = sid
+        self.args.arguments()["sid"] = sid
+        self.__response_cookies["sid"] = sid
+        manager.replace(old.id())
+        return sid
+
     def use_soap_session(self, sid):
         """Run this SOAP call in the session it names, if that is a SOAP
         session (soap/server.py open_session). Any other id - a web page's, a
