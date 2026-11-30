@@ -468,6 +468,20 @@ class VDOM_request(object):
         if remove_old:
             managers.session_manager.remove_session(old_sid)
 
+    def use_soap_session(self, sid):
+        """Run this SOAP call in the session it names, if that is a SOAP
+        session (soap/server.py open_session). Any other id - a web page's, a
+        BlueMail's, an unknown one - leaves the request where it is, and the
+        method's own check of the session and its key refuses the call.
+        Answers whether the session was taken."""
+        from admin.e2vdom import disposable
+        session = managers.session_manager[sid] if isinstance(sid, str) and sid else None
+        if session is None or not session.soap:
+            return False
+        self.set_session_id(sid, remove_old=disposable(self.__session))
+        self.sid = sid
+        return True
+
     def headers(self, headers=None):
         """ Server headers. """
         return self.__headers

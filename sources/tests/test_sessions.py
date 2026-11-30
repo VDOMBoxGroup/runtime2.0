@@ -51,7 +51,9 @@ def sessions(monkeypatch):
                         lambda manager: SimpleNamespace(start=lambda: None))
     manager = VDOM_session_manager()
     monkeypatch.setattr(managers, "session_manager", manager, raising=False)
-    monkeypatch.setattr(managers, "request_manager", SimpleNamespace(current=None), raising=False)
+    requests = SimpleNamespace(current=None)
+    requests.get_request = lambda: requests.current
+    monkeypatch.setattr(managers, "request_manager", requests, raising=False)
     return manager
 
 
@@ -194,3 +196,74 @@ def test_bluemail_event_out_of_its_scope(host):
     bd = bluemail_session()
     request, answer = send_event(None, bd, application="99999999-2222-3333-4444-555555555555")
     assert b"SESSIONISOVER" in answer and not host.received
+
+
+# ---------------------------------------------------------------- SOAP: its own sessions, with their key
+
+@pytest.fixture
+def soap(monkeypatch, sessions):
+    """soap/server.py, with the parts of the server it imports and these
+    tests do not reach left out; a user `admin` whose password is `secret`."""
+    import hashlib
+    import sys
+    from unittest import mock
+    for name in ("security", "file_access", "logs", "logs.levels", "memory", "database", "database.dbobject"):
+        if name not in sys.modules:
+            monkeypatch.setitem(sys.modules, name, mock.MagicMock())
+    for name in [name for name in sys.modules if name == "soap" or name.startswith("soap.")]:
+        monkeypatch.delitem(sys.modules, name)
+    monkeypatch.setattr(builtins, "_", lambda text: text, raising=False)
+    import soap.server as server
+    from soap import soaputils
+    password = hashlib.md5(b"secret").hexdigest()
+    monkeypatch.setattr(managers, "user_manager", SimpleNamespace(
+        match_user_md5=lambda login, md5: login == "admin" and md5 == password), raising=False)
+    service = server.VDOM_web_services_server()
+
+    def open_session():
+        managers.request_manager.current = web_request("/SOAP", method="post", body=b"<x/>", content_type="text/xml")
+        answer = service.open_session("admin", password)
+        found = {name: answer.split("<%s><![CDATA[" % name)[1].split("]]>")[0]
+                 for name in ("SessionId", "SessionKey", "HashString")}
+        protector = soaputils.VDOM_session_protector(found["HashString"])
+        return found["SessionId"], protector, protector.next_session_key(found["SessionKey"])
+
+    return SimpleNamespace(server=server, service=service, open_session=open_session,
+                           check=service._VDOM_web_services_server__check_session)
+
+
+def soap_call(sid):
+    """A SOAP request: no cookie, its session in its arguments."""
+    request = web_request("/SOAP", method="post", body=b"<x/>", content_type="text/xml")
+    return request, request.use_soap_session(sid)
+
+
+def test_soap_session_and_key_still_work(soap):
+    sid, protector, key = soap.open_session()
+    request, taken = soap_call(sid)
+    assert taken and request.session().id() == sid and request.session().user == "admin"
+    assert soap.check(sid, "%s_0" % key) is True
+    key = protector.next_session_key(key)
+    request, taken = soap_call(sid)
+    assert taken and soap.check(sid, "%s_1" % key) is True
+    # a wrong key still closes the SOAP session, as before
+    assert soap.check(sid, "0000000000_2") is False and managers.session_manager[sid] is None
+
+
+def test_soap_names_no_web_session(soap):
+    web = managers.session_manager.create_session()
+    managers.session_manager[web]["current_user"] = "someone"
+    request, taken = soap_call(web)
+    assert not taken and request.session().id() != web
+    with pytest.raises(Exception):
+        soap.check(web, "0000000000_0")
+    with pytest.raises(Exception):
+        soap.service.close_session(web)
+    # the web session is neither taken nor closed
+    assert managers.session_manager[web]["current_user"] == "someone"
+
+
+def test_soap_names_no_bluemail_session(soap):
+    bd = bluemail_session()
+    request, taken = soap_call(bd)
+    assert not taken and managers.session_manager[bd] is not None

@@ -583,9 +583,9 @@ class VDOM_wsgi_request_handler(object):
             if "sid" in arg_names:
                 _i = arg_names.index("sid")
                 if _i < len(ordered_args):
-                    managers.request_manager.current.set_session_id(ordered_args[_i])
+                    managers.request_manager.current.use_soap_session(ordered_args[_i])
                 elif "sid" in named_args:
-                    managers.request_manager.current.set_session_id(named_args["sid"])
+                    managers.request_manager.current.use_soap_session(named_args["sid"])
             if "appid" in arg_names:
                 _i = arg_names.index("appid")
                 if _i < len(ordered_args):

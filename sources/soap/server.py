@@ -155,9 +155,10 @@ class VDOM_web_services_server:
 
         mngr = managers.session_manager
         sess = mngr[sid]
-        if not sess:
+        if not sess or not sess.soap:
+            # not a SOAP session: refused, and left as it is - a web page's
+            # session is not closed by a call that names it
             raise SOAPpy.faultType(session_id_error, _("Session ID error"), _("Invalid session ID supplied"))
-            # ret = False   # invalid session id
 
         if not sess["login"]:
             ret = False  # not logged in
@@ -256,6 +257,7 @@ class VDOM_web_services_server:
         mngr = managers.session_manager
         sid = mngr.create_session()
         sess = mngr.get_session(sid)
+        sess.soap = True
         sess.value("login", "1")
         # sess.value("username", name)
         sess.set_user(name, pwd_md5, md5=True)
@@ -298,7 +300,10 @@ class VDOM_web_services_server:
         return ret
 
     def close_session(self, sid):
-        """close session"""
+        """close session: a SOAP session only"""
+        sess = managers.session_manager[sid]
+        if not sess or not sess.soap:
+            raise SOAPpy.faultType(session_id_error, _("Session ID error"), _("Invalid session ID supplied"))
         self.__term_session(sid)
         return self.__success()
 

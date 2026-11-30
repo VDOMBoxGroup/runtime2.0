@@ -22,6 +22,9 @@ class VDOM_session(dict):
         # a BlueMail session (admin/bluedynamic.py): what it may act on and
         # until when; set by the server only, never from a script
         self.bd_scope = None
+        # a SOAP session (soap/server.py open_session): used through its key
+        # only, never named by a web page; set by the server only
+        self.soap = False
 
     def id(self):
         """access id property"""
