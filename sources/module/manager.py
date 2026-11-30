@@ -15,7 +15,6 @@ from utils.body import write_in_blocks
 
 from .resource import VDOM_module_resource
 from .python import VDOM_module_python
-# from .post_processing import VDOM_post_processing
 
 
 RE_GUID = re.compile(
@@ -310,14 +309,6 @@ class VDOM_module_manager(object):
                             return (None, outp)
 
                 # debug("Result is: " + result.encode("utf-8"))
-
-                # now do module post processing
-    #           module = VDOM_post_processing()
-    #           try:
-    #               result = module.run(result)
-    #           except:
-    #               debug(("Module manager: post processing error: %s") % sys.exc_info()[0])
-    #               traceback.print_exc(file=debugfile)
 
                 return None, result.encode("utf-8")
 
