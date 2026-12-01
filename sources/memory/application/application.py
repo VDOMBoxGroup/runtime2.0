@@ -11,6 +11,7 @@ import file_access
 
 from logs import log
 from database.dbobject import VDOM_sql_query
+from utils.imports import forget_modules
 from utils.properties import weak, constant, roproperty, rwproperty
 
 from ..constants import DEFAULT_SCRIPTING_LANGUAGE, DEFAULT_LANGUAGE, \
@@ -555,10 +556,13 @@ class MemoryApplication(MemoryApplicationSketch):
                 for child in self._objects.values():
                     child.invalidate(contexts=contexts, downward=True)
 
-    def unimport_libraries(self):
+    def get_module_names(self):
         with self.lock:
-            for library in self._libraries.values():
-                library.unimport()
+            return [name for library in self._libraries.values() for name in library.get_module_names()]
+
+    def unimport_libraries(self):
+        """Forget the modules of all the libraries at once. Never called with the lock (utils.imports)."""
+        forget_modules(self, self.get_module_names())
 
     def __invert__(self):
         raise NotImplementedError
