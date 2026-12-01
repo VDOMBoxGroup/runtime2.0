@@ -6,6 +6,7 @@ if sys.version_info[0] < 3:
 else:
     from collections.abc import MutableMapping
 
+from utils.imports import forget_modules
 from utils.properties import lazy, weak, roproperty
 
 from ..generic import MemoryBase
@@ -73,8 +74,11 @@ class MemoryLibraries(MemoryBase, MutableMapping):
     def __delitem__(self, key):
         with self._owner.lock:
             item = self._items[key]
+            names = item.get_module_names()
             item.cleanup(remove=True)
             del self._items[item.name]
+        # not under the lock (utils.imports)
+        forget_modules(item, names)
 
     def __iter__(self):
         return iter(self.__dict__.get("_items", ()))

@@ -1,5 +1,4 @@
 import codecs
-import sys
 
 import settings
 import managers
@@ -7,6 +6,7 @@ import file_access
 
 from utils.properties import weak, constant, rwproperty
 from utils import verificators
+from utils.imports import forget_modules
 from scripting.executable import SOURCE_CODE, Executable
 
 from ..generic import MemoryBase
@@ -76,6 +76,7 @@ class MemoryLibrary(MemoryLibrarySketch):
         if not verificators.name(value):
             raise Exception("Invalid name: %r" % value)
 
+        names = self.get_module_names()
         with self._collection.owner.lock:
             self._collection.on_rename(self, value)
             source_code = self.source_code
@@ -83,17 +84,16 @@ class MemoryLibrary(MemoryLibrarySketch):
             self._name = value
             self.source_code = source_code
             self._collection.owner.autosave()
+        # not under the lock (utils.imports)
+        forget_modules(self, names)
 
     name = rwproperty("_name")
 
-    def cleanup(self, remove=False):
-        with self.lock:
-            super(MemoryLibrary, self).cleanup(remove=remove)
-            self.unimport()
+    # a new source, as any cleanup, leaves the modules as they are: it is done under the lock. Once it is given back,
+    # set_lib forgets those of all the libraries, for the others may hold this one
 
-    def unimport(self):
-        sys.modules.pop("%s.%s" % (self.application.id, self._name), None)
-        sys.modules.pop(self._name, None)
+    def get_module_names(self):
+        return "%s.%s" % (self.application.id, self._name), self._name
 
     # unsafe
     def compose(self, ident=u"", file=None, shorter=False):

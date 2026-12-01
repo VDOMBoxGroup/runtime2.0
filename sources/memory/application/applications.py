@@ -15,6 +15,7 @@ import file_access
 
 from utils import verificators
 from utils.verificators import complies
+from utils.imports import forget_modules
 from utils.properties import lazy, weak, roproperty
 from logs import log
 
@@ -87,6 +88,7 @@ class MemoryApplications(MemoryBase, Mapping):
             return None
 
     def unload(self, uuid, remove=False):
+        subject, names = None, ()
         with self._lock:
             try:
                 application = self._items[uuid]
@@ -105,7 +107,7 @@ class MemoryApplications(MemoryBase, Mapping):
                     self._event.set()
             else:
                 managers.engine.threads.stop(uuid)
-                application.unimport_libraries()
+                subject, names = str(application), application.get_module_names()
                 del self._items[uuid]
                 application.__class__ = MemoryApplicationGhost
 
@@ -118,6 +120,9 @@ class MemoryApplications(MemoryBase, Mapping):
                         pass
                     else:
                         self._queue.add(uuid)
+        # not under the lock (utils.imports)
+        if names:
+            forget_modules(subject, names)
 
     def __getitem__(self, uuid):
         try:
