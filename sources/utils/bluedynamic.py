@@ -568,7 +568,35 @@ def check_mail(mail):
         if not isinstance(mail.get("bd"), str) or not mail["bd"].startswith("bd-"):
             raise BlueDynamicError("mail", "bd is needed to %s a BlueMail" % methode, 400)
         result["bd"] = mail["bd"]
+    documents = _documents(mail.get("documents"))
+    if documents is not None:
+        result["documents"] = documents
     return result
+
+
+EMPREINTE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _documents(value):
+    """The documents a mail asks to accept or refuse (BlueSign, §13.1): at most
+    10 {empreinte: the sha256 of the file in lower-case hex, nom: 120 characters
+    at most}, or None when the mail has none. ProAdmin checks them again."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or len(value) > 10:
+        raise BlueDynamicError("mail", "documents is a list of 10 at most", 400)
+    documents = []
+    for document in value:
+        if not isinstance(document, dict):
+            raise BlueDynamicError("mail", "a document is an object {empreinte, nom}", 400)
+        empreinte = document.get("empreinte")
+        nom = document.get("nom", "")
+        if not isinstance(empreinte, str) or not EMPREINTE.match(empreinte):
+            raise BlueDynamicError("mail", "empreinte is the sha256 of the document, in lower-case hex", 400)
+        if not isinstance(nom, str) or len(nom) > 120:
+            raise BlueDynamicError("mail", "nom is a string of 120 characters at most", 400)
+        documents.append({"empreinte": empreinte, "nom": nom})
+    return documents
 
 
 
