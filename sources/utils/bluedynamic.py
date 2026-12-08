@@ -723,9 +723,10 @@ def event(scope, charge, post=None):
     return (post or post_form)(issuer.rstrip("/") + "/bluedynamic/evenement", {"evenement": token}, None)
 
 
-# what ProAdmin hands a plugin through its page (§9.6): a receipt, a recipient
+# what ProAdmin hands a plugin through its page (§9.6): a receipt, a recipient,
+# and the receipt of an agreement or a refusal (§13.4, BlueSign)
 
-PROADMIN_TYPES = "bd-recu", "bd-destinataire", "bd-depot"
+PROADMIN_TYPES = "bd-recu", "bd-destinataire", "bd-depot", "bd-accord"
 
 
 def verify_for_provider(scope, token, typ):

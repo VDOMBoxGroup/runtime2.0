@@ -93,7 +93,7 @@ def evenement(charge):
 
 def verifier(jeton, typ):
     """The claims of a JWS of ProAdmin (typ bd-recu, bd-destinataire or
-    bd-depot) made for this session's provider, or None: what the page
+    bd-depot, bd-accord) made for this session's provider, or None: what the page
     relays (a deposit receipt, the recipient a reader proved to be) is
     trusted only once verified here (§9.6)."""
     try:
